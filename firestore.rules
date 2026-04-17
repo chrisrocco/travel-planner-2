@@ -1,0 +1,138 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    // Collection: households
+    // Fields: name, defaultMealTime, cutoffHours, createdBy
+    //
+    // Collection: users
+    // Fields: householdId, name, email, role, defaultDinnerPref, dietaryRestrictions, theme
+    //
+    // Collection: mealPlans
+    // Fields: householdId, weekStartDate, days
+    //
+    // Collection: recipes
+    // Fields: householdId, name, emoji, cuisine, cookTime, servings, ingredients, steps, isFavorite
+    //
+    // Collection: dinnerResponses
+    // Fields: mealPlanId, date, userId, response, isDefault
+    //
+    // Collection: leftovers
+    // Fields: householdId, recipeId, name, emoji, madeOn, shelfLifeDays, portions, claimedBy, claimedAt, dismissedAt
+    //
+    // Collection: pantryItems
+    // Fields: householdId, name, category, status, isStaple, lastUpdated
+    //
+    // Collection: groceryLists
+    // Fields: householdId, weekStartDate, items
+    //
+    // Collection: suggestions
+    // Fields: householdId, text, url, authorId, status
+    // ===============================================================
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function getUserData() {
+      let path = /databases/$(database)/documents/users/$(request.auth.uid);
+      return exists(path) ? get(path).data : { householdId: '', role: 'member' };
+    }
+
+    function isInHousehold(householdId) {
+      return isAuthenticated() && (
+        getUserData().householdId == householdId ||
+        (exists(/databases/$(database)/documents/households/$(householdId)) && 
+         get(/databases/$(database)/documents/households/$(householdId)).data.createdBy == request.auth.uid)
+      );
+    }
+
+    function isAdmin() {
+      return isAuthenticated() && (
+        getUserData().role == 'admin' || 
+        (request.auth.token.email == "chris.rocco7@gmail.com" && request.auth.token.email_verified == true)
+      );
+    }
+
+    function isCoAdmin() {
+      return isAuthenticated() && (getUserData().role == 'admin' || getUserData().role == 'co-admin');
+    }
+
+    function isValidEmail(email) {
+      return email is string && email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    // ===============================================================
+    // Rules
+    // ===============================================================
+
+    match /households/{householdId} {
+      allow read: if isInHousehold(householdId);
+      allow create: if isAuthenticated();
+      allow update: if isInHousehold(householdId) && isAdmin();
+    }
+
+    match /users/{userId} {
+      allow read: if isAuthenticated() && (isOwner(userId) || (resource != null && getUserData().householdId == resource.data.householdId));
+      allow create: if isAuthenticated() && request.auth.uid == userId;
+      allow update: if isOwner(userId) || (resource != null && isInHousehold(resource.data.householdId) && isAdmin());
+    }
+
+    match /mealPlans/{mealPlanId} {
+      allow read: if isAuthenticated() && (
+        isAdmin() ||
+        (resource != null && isInHousehold(resource.data.householdId)) ||
+        (resource == null && getUserData().householdId != '' && mealPlanId.matches("^" + getUserData().householdId + "_.*"))
+      );
+      allow create, update: if isInHousehold(request.resource.data.householdId) && isCoAdmin();
+    }
+
+    match /recipes/{recipeId} {
+      allow read: if isAuthenticated() && (isAdmin() || (resource != null && isInHousehold(resource.data.householdId)));
+      allow create, update: if isInHousehold(request.resource.data.householdId) && isCoAdmin();
+      allow delete: if isInHousehold(resource.data.householdId) && isAdmin();
+    }
+
+    match /dinnerResponses/{responseId} {
+      allow read: if isAuthenticated() && (
+        isAdmin() || 
+        (resource != null && isInHousehold(get(/databases/$(database)/documents/mealPlans/$(resource.data.mealPlanId)).data.householdId))
+      );
+      allow create, update: if isOwner(request.resource.data.userId);
+    }
+
+    match /leftovers/{leftoverId} {
+      allow read: if isAuthenticated() && (isAdmin() || (resource != null && isInHousehold(resource.data.householdId)));
+      allow create: if isInHousehold(request.resource.data.householdId) && isCoAdmin();
+      allow update: if isInHousehold(resource.data.householdId);
+    }
+
+    match /pantryItems/{pantryItemId} {
+      allow read: if isAuthenticated() && (isAdmin() || (resource != null && isInHousehold(resource.data.householdId)));
+      allow create, update: if isInHousehold(request.resource.data.householdId);
+      allow delete: if isInHousehold(resource.data.householdId) && isAdmin();
+    }
+
+    match /groceryLists/{listId} {
+      allow read: if isAuthenticated() && (isAdmin() || (resource != null && isInHousehold(resource.data.householdId)));
+      allow create, update: if isInHousehold(request.resource.data.householdId) && isAdmin();
+    }
+
+    match /suggestions/{suggestionId} {
+      allow read: if isAuthenticated() && (isAdmin() || (resource != null && isInHousehold(resource.data.householdId)));
+      allow create: if isInHousehold(request.resource.data.householdId);
+      allow update: if isInHousehold(resource.data.householdId) && (isOwner(resource.data.authorId) || isAdmin());
+      allow delete: if isInHousehold(resource.data.householdId) && isAdmin();
+    }
+  }
+}
